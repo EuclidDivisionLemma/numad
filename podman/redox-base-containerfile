@@ -38,6 +38,7 @@ RUN apt-get update \
         libglib2.0-dev-bin \
         libhtml-parser-perl \
         librsvg2-common \
+        libreadline8 \
         libsdl1.2-dev \
         libsdl2-ttf-dev \
         lzip \
