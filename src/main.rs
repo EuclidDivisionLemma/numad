@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, collections::HashMap, process::exit, sync::OnceLock};
+use std::{collections::HashMap, sync::OnceLock};
 
 use libredox::flag::O_RDONLY;
 
