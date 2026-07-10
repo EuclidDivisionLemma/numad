@@ -1,5 +1,6 @@
+#[derive(Debug)]
 pub struct NumaMemory {
-    start: usize,
-    len: usize,
-    node_id: u32,
+    pub start: usize,
+    pub len: usize,
+    pub node_id: u32,
 }

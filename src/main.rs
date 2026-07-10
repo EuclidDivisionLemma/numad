@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, process::exit, sync::OnceLock};
+use std::{cell::OnceCell, collections::HashMap, process::exit, sync::OnceLock};
 
 use libredox::flag::O_RDONLY;
 
@@ -6,21 +6,82 @@ use crate::memory::NumaMemory;
 
 mod memory;
 
+#[derive(Default, Debug)]
 struct NumaNode {
     cpus: Vec<u32>,
     memories: Vec<NumaMemory>,
     distances: Vec<(u32, u8)>,
 }
 
-static NODES: OnceLock<Vec<NumaNode>> = OnceLock::new();
+static NUMA_NODES: OnceLock<HashMap<u32, NumaNode>> = OnceLock::new();
 
-fn init() {
+const NUM_ELEMENTS: usize = 128 * 4 + 128 * 3 * size_of::<usize>();
+
+fn init() -> [u8; NUM_ELEMENTS] {
     let numa_info_fd = libredox::call::open("/scheme/sys/numa", O_RDONLY, 0).unwrap();
-    let mut numa_info = [0u8; 128 * 4 + 128 * 3 * size_of::<usize>()];
+    let mut numa_info = [0u8; NUM_ELEMENTS];
     let ret = libredox::call::read(numa_info_fd, numa_info.as_mut_slice()).unwrap();
     assert!(ret == numa_info.len());
+    numa_info
+}
+
+fn parse(numa_info: [u8; NUM_ELEMENTS]) {
+    let mut nodes = HashMap::<u32, NumaNode>::new();
+    for (cpu_id, i) in (0..128 * 4).step_by(4).enumerate() {
+        let mut node_id = [0u8; 4];
+        node_id.copy_from_slice(&numa_info[i..i + 4]);
+        let node_id = u32::from_ne_bytes(node_id);
+        if node_id == u32::MAX {
+            continue;
+        }
+        if let Some(node) = nodes.get_mut(&node_id) {
+            node.cpus.push(cpu_id as u32);
+        } else {
+            let mut node = NumaNode::default();
+            node.cpus.push(cpu_id as u32);
+            nodes.insert(node_id, node);
+        }
+    }
+
+    for i in (128 * 4..).step_by(size_of::<usize>() * 3) {
+        let buf = &numa_info[i..i + size_of::<usize>() * 3];
+        let mut start = [0u8; size_of::<usize>()];
+        let mut len = [0u8; size_of::<usize>()];
+        let mut node_id = [0u8; size_of::<usize>()];
+
+        start.copy_from_slice(&buf[0..size_of::<usize>()]);
+        len.copy_from_slice(&buf[size_of::<usize>()..2 * size_of::<usize>()]);
+        node_id.copy_from_slice(&buf[2 * size_of::<usize>()..3 * size_of::<usize>()]);
+
+        let (start, len, node_id) = (
+            usize::from_ne_bytes(start),
+            usize::from_ne_bytes(len),
+            usize::from_ne_bytes(node_id) as u32,
+        );
+
+        if len == 0 {
+            break;
+        }
+        if let Some(node) = nodes.get_mut(&node_id) {
+            node.memories.push(NumaMemory {
+                start,
+                len,
+                node_id,
+            });
+        } else {
+            let mut node = NumaNode::default();
+            node.memories.push(NumaMemory {
+                start,
+                len,
+                node_id,
+            });
+            nodes.insert(node_id, node);
+        }
+    }
+    NUMA_NODES.set(nodes).unwrap();
 }
 
 fn main() {
-    init();
+    parse(init());
+    println!("{:?}", NUMA_NODES.get().unwrap());
 }
