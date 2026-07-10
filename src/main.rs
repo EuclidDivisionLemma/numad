@@ -38,11 +38,17 @@ fn init_distances() -> Option<Vec<u8>> {
     unsafe {
         distance_info.set_len(distance_info.capacity());
     }
-    match libredox::call::read(numa_info_fd, distance_info.as_mut_slice()) {
-        Ok(_) => (),
-        Err(e) if e.errno() == ENODATA => return None,
-        Err(e) => panic!("Unknown error while querying distance info: {:?}", e),
-    }
+    let result = match libredox::call::read(numa_info_fd, distance_info.as_mut_slice()) {
+        Ok(_) => Some(()),
+        Err(e) if e.errno() == ENODATA => None,
+
+        Err(e) => {
+            libredox::call::close(numa_info_fd).unwrap();
+            panic!("Unknown error while querying distance info: {:?}", e)
+        }
+    };
+    result?;
+    libredox::call::close(numa_info_fd).unwrap();
 
     return Some(distance_info);
 }
