@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::OnceLock};
 
 use libredox::flag::O_RDONLY;
+use syscall::ENODATA;
 
 use crate::memory::NumaMemory;
 
@@ -17,15 +18,36 @@ static NUMA_NODES: OnceLock<HashMap<u32, NumaNode>> = OnceLock::new();
 
 const NUM_ELEMENTS: usize = 128 * 4 + 128 * 3 * size_of::<usize>();
 
+fn numa_nodes() -> &'static HashMap<u32, NumaNode> {
+    NUMA_NODES.get().unwrap()
+}
+
 fn init() -> [u8; NUM_ELEMENTS] {
     let numa_info_fd = libredox::call::open("/scheme/sys/numa", O_RDONLY, 0).unwrap();
     let mut numa_info = [0u8; NUM_ELEMENTS];
     let ret = libredox::call::read(numa_info_fd, numa_info.as_mut_slice()).unwrap();
     assert!(ret == numa_info.len());
+    libredox::call::close(numa_info_fd).unwrap();
     numa_info
 }
 
-fn parse(numa_info: [u8; NUM_ELEMENTS]) {
+fn init_distances() -> Option<Vec<u8>> {
+    let numa_info_fd = libredox::call::open("/scheme/sys/numa_dist", O_RDONLY, 0).unwrap();
+    let mut distance_info = Vec::with_capacity(128 * 127);
+    distance_info.fill(0);
+    unsafe {
+        distance_info.set_len(distance_info.capacity());
+    }
+    match libredox::call::read(numa_info_fd, distance_info.as_mut_slice()) {
+        Ok(_) => (),
+        Err(e) if e.errno() == ENODATA => return None,
+        Err(e) => panic!("Unknown error while querying distance info: {:?}", e),
+    }
+
+    return Some(distance_info);
+}
+
+fn parse(numa_info: [u8; NUM_ELEMENTS], distances: Option<Vec<u8>>) {
     let mut nodes = HashMap::<u32, NumaNode>::new();
     for (cpu_id, i) in (0..128 * 4).step_by(4).enumerate() {
         let mut node_id = [0u8; 4];
@@ -78,10 +100,49 @@ fn parse(numa_info: [u8; NUM_ELEMENTS]) {
             nodes.insert(node_id, node);
         }
     }
+    let num_nodes = nodes.len() as u32;
+
+    if let Some(distances) = distances {
+        for i in 0..num_nodes {
+            for j in i..num_nodes {
+                if i == j {
+                    continue;
+                }
+                nodes
+                    .get_mut(&i)
+                    .unwrap()
+                    .distances
+                    .push((j, distances[(i + num_nodes * j) as usize]));
+                nodes
+                    .get_mut(&j)
+                    .unwrap()
+                    .distances
+                    .push((i, distances[(i + num_nodes * j) as usize]));
+            }
+        }
+
+        for node in nodes.values_mut() {
+            node.distances.sort_by_key(|(_, dist)| *dist);
+            node.distances.shrink_to_fit();
+        }
+    } else {
+        let num_nodes = nodes.len();
+        for (i, node) in nodes.values_mut().enumerate() {
+            for j in 0..num_nodes {
+                if i == j {
+                    continue;
+                }
+                node.distances.push((j as u32, 20));
+            }
+            node.distances.shrink_to_fit();
+        }
+    }
+
     NUMA_NODES.set(nodes).unwrap();
 }
 
 fn main() {
-    parse(init());
+    parse(init(), init_distances());
+
     println!("{:?}", NUMA_NODES.get().unwrap());
 }
