@@ -54,6 +54,16 @@ fn init_distances() -> Option<Vec<u8>> {
 }
 
 fn parse(numa_info: [u8; NUM_ELEMENTS], distances: Option<Vec<u8>>) {
+    let dom_node_map_fd = libredox::call::open("/scheme/sys/numa_dom", O_RDONLY, 0).unwrap();
+    let mut dom_node_map_buf = [0u8; 128 * 4];
+    libredox::call::read(dom_node_map_fd, dom_node_map_buf.as_mut_slice()).unwrap();
+    let mut dom_node_map = Vec::with_capacity(128);
+    for i in (0..128 * 4).step_by(4) {
+        let mut dom = [0u8; 4];
+        dom.copy_from_slice(&dom_node_map_buf[i..i + 4]);
+        dom_node_map.push(u32::from_ne_bytes(dom));
+    }
+
     let mut nodes = HashMap::<u32, NumaNode>::new();
     for (cpu_id, i) in (0..128 * 4).step_by(4).enumerate() {
         let mut node_id = [0u8; 4];
@@ -115,12 +125,12 @@ fn parse(numa_info: [u8; NUM_ELEMENTS], distances: Option<Vec<u8>>) {
                     continue;
                 }
                 nodes
-                    .get_mut(&i)
+                    .get_mut(&dom_node_map[i as usize])
                     .unwrap()
                     .distances
                     .push((j, distances[(i + num_nodes * j) as usize]));
                 nodes
-                    .get_mut(&j)
+                    .get_mut(&dom_node_map[j as usize])
                     .unwrap()
                     .distances
                     .push((i, distances[(i + num_nodes * j) as usize]));
