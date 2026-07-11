@@ -33,6 +33,7 @@ dependencies = [
  "libredox",
  "redox-daemon",
  "redox-scheme",
+ "redox_event",
  "redox_syscall",
 ]
 
@@ -60,6 +61,16 @@ checksum = "5928b2f572e06a74e9c210fcacf15b70b8ffa6fdb3d8650f4601b83c12fe194b"
 dependencies = [
  "libredox",
  "redox_syscall",
+]
+
+[[package]]
+name = "redox_event"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5018d583d6d2f5499352aea8d177e9067d1eb03ab17c78169d5ba7a30001b15"
+dependencies = [
+ "bitflags",
+ "libredox",
 ]
 
 [[package]]

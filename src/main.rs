@@ -1,9 +1,23 @@
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    fs::{File, exists},
+    os::fd,
+    process::exit,
+    sync::OnceLock,
+};
 
+use event::{EventFlags, EventQueue};
 use libredox::flag::O_RDONLY;
-use syscall::ENODATA;
+use redox_daemon::Daemon;
+use redox_scheme::{
+    OpenResult, Socket,
+    scheme::{SchemeState, SchemeSync, register_sync_scheme},
+};
+use syscall::{
+    EAGAIN, EEXIST, EINVAL, ENODATA, ENOENT, ENOSYS, Error, O_CREAT, schemev2::NewFdFlags,
+};
 
-use crate::memory::NumaMemory;
+use crate::memory::{NumaMemory, NumaMemoryScheme};
 
 mod memory;
 
@@ -157,8 +171,108 @@ fn parse(numa_info: [u8; NUM_ELEMENTS], distances: Option<Vec<u8>>) {
     NUMA_NODES.set(nodes).unwrap();
 }
 
-fn main() {
-    parse(init(), init_distances());
+pub struct NumaScheme {
+    memory_schemes: NumaMemoryScheme,
+}
 
-    println!("{:?}", NUMA_NODES.get().unwrap());
+impl NumaScheme {
+    pub fn new() -> Self {
+        Self {
+            memory_schemes: NumaMemoryScheme {
+                pids: Vec::new(),
+                regions: Vec::new(),
+            },
+        }
+    }
+}
+
+impl SchemeSync for NumaScheme {
+    fn openat(
+        &mut self,
+        fd: usize,
+        path: &str,
+        flags: usize,
+        _: u32,
+        _: &redox_scheme::CallerCtx,
+    ) -> syscall::Result<redox_scheme::OpenResult> {
+        println!("OPENING NUMA");
+        let comp: Vec<&str> = path.split("/").collect();
+        match *comp.get(0).unwrap() {
+            "mem" => {
+                let pid = comp.get(1).ok_or(Error::new(EINVAL))?;
+                println!("{}", pid);
+                if pid.contains("-") {
+                    return Err(Error::new(ENOSYS));
+                }
+                let pid = pid.parse::<usize>().map_err(|e| Error::new(EINVAL))?;
+                if flags & O_CREAT != 0 {
+                    if let Ok(_) = self.memory_schemes.pids.binary_search(&pid) {
+                        return Err(Error::new(EEXIST));
+                    }
+                    self.memory_schemes.pids.push(pid);
+                    return Ok(OpenResult::ThisScheme {
+                        number: pid,
+                        flags: NewFdFlags::default(),
+                    });
+                }
+                return Err(Error::new(EINVAL));
+            }
+            _ => return Err(Error::new(ENOENT)),
+        }
+    }
+
+    fn scheme_root(&mut self) -> syscall::Result<usize> {
+        Ok(usize::MAX)
+    }
+}
+
+fn daemon(daemon: Daemon) -> ! {
+    parse(init(), init_distances());
+    let scheme_file = Socket::create().unwrap();
+    let event_queue = EventQueue::new().unwrap();
+
+    event::user_data!(
+        enum Source {
+            Scheme,
+        }
+    );
+
+    event_queue
+        .subscribe(scheme_file.inner().raw(), Source::Scheme, EventFlags::READ)
+        .unwrap();
+
+    let mut scheme = NumaScheme::new();
+    let mut scheme_state = SchemeState::new();
+    register_sync_scheme(&scheme_file, "numa", &mut scheme).unwrap();
+    daemon.ready().unwrap();
+    File::create("/scheme/numa").unwrap();
+
+    for event in event_queue {
+        match event.unwrap().user_data {
+            Source::Scheme => loop {
+                let request = match scheme_file.next_request(redox_scheme::SignalBehavior::Restart)
+                {
+                    Ok(Some(request)) => request,
+                    Ok(None) => exit(0),
+                    Err(e) if e.errno == EAGAIN => break,
+                    Err(e) => panic!("{:?}", e),
+                };
+                let response = match request.kind() {
+                    redox_scheme::RequestKind::Call(call_request) => {
+                        call_request.handle_sync(&mut scheme, &mut scheme_state)
+                    }
+                    _ => continue,
+                };
+                scheme_file
+                    .write_response(response, redox_scheme::SignalBehavior::Restart)
+                    .unwrap();
+            },
+        }
+    }
+
+    unreachable!();
+}
+
+fn main() {
+    let _ = Daemon::new(daemon).unwrap();
 }
